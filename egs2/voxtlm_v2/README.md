@@ -13,6 +13,7 @@ Published checkpoints (model weights, k-means codebook, BPE model) are on Huggin
 | [lm1_k2000_Bal_sqa](lm1_k2000_Bal_sqa) | OPT-350M, [LibriSQA](https://arxiv.org/abs/2308.10390)-finetuned from lm1_k2000_Bal | D_Bal + SQA | [RuiRuihigh/voxtlm_v2_k2000_Bal_opt350m_sqa](https://huggingface.co/RuiRuihigh/voxtlm_v2_k2000_Bal_opt350m_sqa) |
 | [lm1_k2000_Bal_opt1.3B_sqa](lm1_k2000_Bal_opt1.3B_sqa) | OPT-1.3B, LibriSQA-finetuned from lm1_k2000_Bal_opt1.3B | D_Bal + SQA | — |
 | [lm1_k2000_3M](lm1_k2000_3M) | OPT-350M | D_3M | — |
+| [lm1_focalcodec_2k_Bal](lm1_focalcodec_2k_Bal) | OPT-350M | D_Bal, FocalCodec-Stream 50 Hz | — |
 
 `D_Bal` / `D_3M` follow the paper's data-size presets (Table 2): only the speechlm/textlm training splits scale with the preset; ASR/TTS training data and all dev/test splits are full-size in every preset.
 

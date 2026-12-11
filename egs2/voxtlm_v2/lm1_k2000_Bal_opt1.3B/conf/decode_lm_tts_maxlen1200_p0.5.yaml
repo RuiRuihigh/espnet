@@ -3,3 +3,5 @@ beam_size: 5
 penalty: 0.5
 maxlen: 1200
 minlen: 1
+use_kv_cache: true
+use_trad_bs: true

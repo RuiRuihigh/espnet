@@ -16,6 +16,7 @@ from espnet2.legacy.nets.beam_search import BeamSearch, Hypothesis
 from espnet2.legacy.nets.scorer_interface import BatchScorerInterface
 from espnet2.legacy.nets.scorers.length_bonus import LengthBonus
 from espnet2.legacy.utils.cli_utils import get_commandline_args
+from espnet2.lm.trad_beam_search import TRADBeamSearch
 from espnet2.tasks.lm import LMTask
 from espnet2.text.build_tokenizer import build_tokenizer
 from espnet2.text.token_id_converter import TokenIDConverter
@@ -33,6 +34,17 @@ ListOfHypothesis = List[
         Hypothesis,
     ]
 ]
+
+
+class CachedOPTBatchBeamSearch(BatchBeamSearch):
+    """Discard finished OPT caches without changing live-beam selection."""
+
+    @staticmethod
+    def _release(hyp):
+        # Ended hypotheses are never scored again. Retaining their full prefix
+        # caches can otherwise exhaust GPU memory during long generations.
+        hyp = hyp._replace(states={**hyp.states, "lm": None})
+        return BatchBeamSearch._release(hyp)
 
 
 class GenerateText:
@@ -72,6 +84,11 @@ class GenerateText:
         quantize_lm: bool = False,
         quantize_modules: List[str] = ["Linear"],
         quantize_dtype: str = "qint8",
+        use_kv_cache: bool = False,
+        use_trad_bs: bool = False,
+        trad_bs_window: int = 50,
+        trad_bs_alpha: float = 15.0,
+        trad_bs_beta: float = 10.0,
     ):
 
         # 1. Build language model
@@ -88,6 +105,19 @@ class GenerateText:
                 qconfig_spec=set([getattr(torch.nn, q) for q in quantize_modules]),
                 dtype=getattr(torch, quantize_dtype),
             )
+
+        if use_kv_cache:
+            from espnet2.lm.huggingface_pretrained_opt_lm import HuggingfaceOPTModel
+
+            if not isinstance(lm.lm, HuggingfaceOPTModel):
+                raise ValueError(
+                    "use_kv_cache currently supports HuggingfaceOPTModel only"
+                )
+            if batch_size != 1 or ngram_file is not None:
+                raise ValueError(
+                    "OPT KV cache requires batch_size=1 and no ngram scorer"
+                )
+            lm.lm.use_kv_cache = True
 
         token_list = lm_train_args.token_list
 
@@ -116,7 +146,7 @@ class GenerateText:
             length_bonus=penalty,
         )
 
-        beam_search = BeamSearch(
+        beam_options = dict(
             scorers=scorers,
             weights=weights,
             beam_size=beam_size,
@@ -126,16 +156,29 @@ class GenerateText:
             token_list=token_list,
             pre_beam_score_key="full",
         )
+        if use_trad_bs and beam_size > 1:
+            if batch_size != 1 or ngram_file is not None:
+                raise ValueError("TRAD-BS requires batch_size=1 and no ngram scorer")
+            beam_search = TRADBeamSearch(
+                window=trad_bs_window,
+                alpha=trad_bs_alpha,
+                beta=trad_bs_beta,
+                **beam_options,
+            )
+        else:
+            beam_search = BeamSearch(**beam_options)
 
         # TODO(karita): make all scorers batchfied
-        if batch_size == 1:
+        if batch_size == 1 and type(beam_search) is BeamSearch:
             non_batch = [
                 k
                 for k, v in beam_search.full_scorers.items()
                 if not isinstance(v, BatchScorerInterface)
             ]
             if len(non_batch) == 0:
-                beam_search.__class__ = BatchBeamSearch
+                beam_search.__class__ = (
+                    CachedOPTBatchBeamSearch if use_kv_cache else BatchBeamSearch
+                )
                 logging.info("BatchBeamSearch implementation is selected.")
             else:
                 logging.warning(
@@ -306,6 +349,11 @@ def inference(
     quantize_lm: bool,
     quantize_modules: List[str],
     quantize_dtype: str,
+    use_kv_cache: bool = False,
+    use_trad_bs: bool = False,
+    trad_bs_window: int = 50,
+    trad_bs_alpha: float = 15.0,
+    trad_bs_beta: float = 10.0,
 ):
     if batch_size > 1:
         raise NotImplementedError("batch decoding is not implemented")
@@ -345,6 +393,11 @@ def inference(
         quantize_lm=quantize_lm,
         quantize_modules=quantize_modules,
         quantize_dtype=quantize_dtype,
+        use_kv_cache=use_kv_cache,
+        use_trad_bs=use_trad_bs,
+        trad_bs_window=trad_bs_window,
+        trad_bs_alpha=trad_bs_alpha,
+        trad_bs_beta=trad_bs_beta,
     )
     generatetext = GenerateText.from_pretrained(
         model_tag=model_tag,
@@ -408,6 +461,12 @@ def get_parser():
         help="The verbose level of logging",
     )
 
+    parser.add_argument(
+        "--use_kv_cache",
+        type=str2bool,
+        default=False,
+        help="Opt-in OPT KV cache (batch_size=1, no ngram); disabled by default",
+    )
     parser.add_argument("--output_dir", type=str, required=True)
     parser.add_argument(
         "--ngpu",
@@ -506,6 +565,21 @@ def get_parser():
     )
     group.add_argument("--nbest", type=int, default=1, help="Output N-best hypotheses")
     group.add_argument("--beam_size", type=int, default=20, help="Beam size")
+    group.add_argument(
+        "--use_trad_bs",
+        type=str2bool,
+        default=False,
+        help="Use TRAD-BS for beam sizes greater than one",
+    )
+    group.add_argument(
+        "--trad_bs_window", type=int, default=50, help="Recent generated-token window"
+    )
+    group.add_argument(
+        "--trad_bs_alpha", type=float, default=15.0, help="Within-beam penalty"
+    )
+    group.add_argument(
+        "--trad_bs_beta", type=float, default=10.0, help="Across-beam penalty"
+    )
     group.add_argument("--penalty", type=float, default=0.0, help="Insertion penalty")
     group.add_argument(
         "--maxlen",

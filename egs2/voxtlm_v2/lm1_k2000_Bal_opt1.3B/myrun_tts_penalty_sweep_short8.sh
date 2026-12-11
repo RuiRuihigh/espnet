@@ -48,15 +48,17 @@ python3 local/penalty_sweep_report.py "${LM_EXP}/decode_test_tts/text.tts.rand10
 for p in ${PENALTIES}; do
     echo
     echo "==== penalty=${p} ===="
-    cfg="conf/decode_lm_tts_maxlen1200_p${p}.yaml"
+    cfg="${SWEEP}/decode_lm_tts_trad_bs_p${p}.yaml"
     cat > "${cfg}" <<EOF
 log_level: INFO
 beam_size: 5
 penalty: ${p}
 maxlen: ${MAXLEN}
 minlen: 1
+use_kv_cache: true
+use_trad_bs: true
 EOF
-    prompt="${SWEEP}/text.tts.short8_p${p}"
+    prompt="${SWEEP}/text.tts.short8_trad_bs_p${p}"
     cp "${SRC_PROMPT}" "${prompt}"
 
     ./run.sh --stage 10 --stop_stage 10 --ngpu 1 --gpu_inference true --inference_nj 1 \
@@ -64,7 +66,7 @@ EOF
         --lm_inference_tts_config "${cfg}" \
         --lm_test_text_tts "${prompt}"
 
-    python3 local/penalty_sweep_report.py "${LM_EXP}/decode_test_tts/text.tts.short8_p${p}" ${MAXLEN} ${SHORT_KEYS}
+    python3 local/penalty_sweep_report.py "${LM_EXP}/decode_test_tts/text.tts.short8_trad_bs_p${p}" ${MAXLEN} ${SHORT_KEYS}
 done
 
 echo

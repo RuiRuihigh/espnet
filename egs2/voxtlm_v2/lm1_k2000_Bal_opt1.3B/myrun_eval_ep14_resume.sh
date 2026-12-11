@@ -17,7 +17,7 @@
 #      跳过 eval_slm21_speech.sh 开头的 format_wav_scp.sh/perform_kmeans.sh
 #      (那两步已经成功,pseudo_labels_km2000.txt都在),只重跑失败的打分循环
 #   2) eval_slm21_score.sh
-#   3) TTS三级回退 + vocoder + VERSA(原来就没跑到这一步)
+#   3) TTS TRAD-BS + vocoder + VERSA(原来就没跑到这一步)
 #   4) 最终汇总
 set -e
 set -u
@@ -33,7 +33,6 @@ CKPT=14epoch.pth
 LM_EXP=exp/lm_train_transformer_opt1.3b_en_bpe10000_ep14
 BASE_EXP=exp/lm_train_transformer_opt1.3b_en_bpe10000
 SLM21_WORK_EP=exp/slm21_eval_ep14
-FB=exp/fallback_ep14
 sumavg() { grep "Sum/Avg" "$1" 2>/dev/null || echo "(找不到 $1)"; }
 
 export LM_EXP LM_CONFIG="${LM_EXP}/config.yaml" LM_FILE="${LM_EXP}/${CKPT}" SLM21_WORK="${SLM21_WORK_EP}"
@@ -67,66 +66,23 @@ unset LM_EXP LM_CONFIG LM_FILE SLM21_WORK
 LM_EXP=exp/lm_train_transformer_opt1.3b_en_bpe10000_ep14
 
 ##############################################################################
-# 3) TTS: 三级回退解码 + vocoder + VERSA
+# 3) TTS: TRAD-BS 解码 + vocoder + VERSA
 ##############################################################################
 VOCODER_CKPT=/export/fs06/mliang17/phonologicaltokenizer_modify/ParallelWaveGAN/egs/ljspeech/phon_voc1/exp/train_nodev_ljspeech_hifigan_phon.v1/checkpoint-400000steps.pkl
 [ -f "${VOCODER_CKPT}" ] || { echo "vocoder checkpoint 不存在: ${VOCODER_CKPT}" >&2; exit 1; }
 
-MAXLEN=1200
 D=${LM_EXP}/decode_test_tts
-mkdir -p "${FB}"
 COMMON="--stage 10 --stop_stage 10 --ngpu 1 --inference_nj 8 --lm_config conf/tuning/train_transformer_opt1.3b.yaml --lm_exp ${LM_EXP} --inference_lm ${CKPT}"
 
-PREV_L1=${BASE_EXP}/decode_test_tts/text.tts.rand100_ep14
-if [ -s "${PREV_L1}/vocoder_eval/checkpoint-400000steps/versa_eval/result.1.txt" ]; then
-    echo "[L1] 复用 14epoch 已经跑完的 beam5 结果(同一 checkpoint、同一配置、同一批 100 句)"
-    mkdir -p "${D}"
-    cp -r "${PREV_L1}" "${D}/text.tts.rand100"
-else
-    echo "[L1] 没有可复用的 14epoch beam5 结果,重新解码 100 句"
-    ./run.sh ${COMMON} --python python3 \
-        --lm_inference_tts_config conf/decode_lm_tts_maxlen1200.yaml \
-        --lm_test_text_tts dump/raw/test/text.tts.rand100
-    (
-        unset PYTHONPATH
-        export PATH="${PWD}/utils:${PATH}"
-        export LM_EXP
-        # shellcheck disable=SC1091
-        source /opt/slurm_files/software/conda25/2025-08-21/etc/profile.d/conda.sh
-        conda activate parallelwavegan
-        bash local/eval_tts_vocoder.sh "${VOCODER_CKPT}" text.tts.rand100
-    )
-fi
-python3 local/count_capped_steps.py "${D}/text.tts.rand100" ${MAXLEN}
-python3 local/fallback_select.py capped "${D}/text.tts.rand100" ${MAXLEN} > "${FB}/capped_L1.txt"
-echo "[L1] 撞满 $(wc -l < "${FB}/capped_L1.txt") 句"
+TTS_SUBDIR=text.tts.rand100.trad_bs
+TTS_PROMPTS="${D}/prompts/${TTS_SUBDIR}"
+mkdir -p "$(dirname -- "${TTS_PROMPTS}")"
+cp "dump/raw/test/text.tts.rand100" "${TTS_PROMPTS}"
+./run.sh ${COMMON} --python python3 \
+    --lm_inference_tts_config conf/decode_lm_tts_maxlen1200.yaml \
+    --lm_test_text_tts "${TTS_PROMPTS}"
+python3 local/count_capped_steps.py "${D}/${TTS_SUBDIR}" 1200
 
-LEVELS="${D}/text.tts.rand100"
-if [ -s "${FB}/capped_L1.txt" ]; then
-    python3 local/fallback_select.py make_text dump/raw/test/text.tts.rand100 "${FB}/capped_L1.txt" "${FB}/text.tts.fb_greedy"
-    unset SAMPLE_MODE SAMPLE_TOP_P SAMPLE_TEMP SAMPLE_SEED SAMPLE_PER_UTT_SEED
-    ./run.sh ${COMMON} --python local/python_sampling.sh \
-        --lm_inference_tts_config conf/decode_lm_tts_beam1_maxlen1200.yaml \
-        --lm_test_text_tts "${FB}/text.tts.fb_greedy"
-    python3 local/fallback_select.py capped "${D}/text.tts.fb_greedy" ${MAXLEN} > "${FB}/capped_L2.txt"
-    echo "[L2] 贪心后仍撞满 $(wc -l < "${FB}/capped_L2.txt") 句"
-    LEVELS="${LEVELS} ${D}/text.tts.fb_greedy"
-
-    if [ -s "${FB}/capped_L2.txt" ]; then
-        python3 local/fallback_select.py make_text dump/raw/test/text.tts.rand100 "${FB}/capped_L2.txt" "${FB}/text.tts.fb_topp"
-        SAMPLE_MODE=topp SAMPLE_TOP_P=0.9 SAMPLE_TEMP=1.0 SAMPLE_SEED=0 SAMPLE_PER_UTT_SEED=1 \
-        ./run.sh ${COMMON} --python local/python_sampling.sh \
-            --lm_inference_tts_config conf/decode_lm_tts_beam1_maxlen1200.yaml \
-            --lm_test_text_tts "${FB}/text.tts.fb_topp"
-        LEVELS="${LEVELS} ${D}/text.tts.fb_topp"
-    else
-        echo "[L3] 贪心已经解决了所有撞满的句子,不需要 top-p"
-    fi
-else
-    echo "[L2/L3] 第1级没有撞满的句子,不需要回退"
-fi
-
-python3 local/fallback_select.py assemble "${D}/text.tts.fb_final" ${MAXLEN} ${LEVELS}
 (
     unset PYTHONPATH
     export PATH="${PWD}/utils:${PATH}"
@@ -134,9 +90,8 @@ python3 local/fallback_select.py assemble "${D}/text.tts.fb_final" ${MAXLEN} ${L
     # shellcheck disable=SC1091
     source /opt/slurm_files/software/conda25/2025-08-21/etc/profile.d/conda.sh
     conda activate parallelwavegan
-    bash local/eval_tts_vocoder.sh "${VOCODER_CKPT}" text.tts.fb_final
+    bash local/eval_tts_vocoder.sh "${VOCODER_CKPT}" "${TTS_SUBDIR}"
 )
-python3 local/summarize_fallback.py "${LM_EXP}"
 
 ##############################################################################
 # 汇总: 14epoch vs 7epoch(valid.acc.best 那份)
@@ -161,6 +116,8 @@ done
 echo "---- sWUGGY/sBLIMP ----"
 echo "14ep:"; cat "${LM_EXP}/slm21_score.txt"
 echo " 7ep:"; cat "${BASE_EXP}/slm21_score.txt"
-echo "---- TTS 三级回退 ----"
-echo "14ep:"; cat "${D}/text.tts.fb_final/vocoder_eval/checkpoint-400000steps/versa_eval/avg_result.txt"
-echo " 7ep:"; cat "${BASE_EXP}/decode_test_tts/text.tts.fb_final/vocoder_eval/checkpoint-400000steps/versa_eval/avg_result.txt"
+echo "---- TTS TRAD-BS ----"
+echo "14ep:"; cat "${D}/${TTS_SUBDIR}/vocoder_eval/checkpoint-400000steps/versa_eval/avg_result.txt"
+if [ -s "${BASE_EXP}/decode_test_tts/text.tts.fb_final/vocoder_eval/checkpoint-400000steps/versa_eval/avg_result.txt" ]; then
+    echo " 7ep (historical fallback):"; cat "${BASE_EXP}/decode_test_tts/text.tts.fb_final/vocoder_eval/checkpoint-400000steps/versa_eval/avg_result.txt"
+fi

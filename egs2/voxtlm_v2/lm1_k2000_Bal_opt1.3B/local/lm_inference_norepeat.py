@@ -84,6 +84,8 @@ _Orig = li.GenerateText
 
 class GenerateTextNoRepeat(_Orig):
     def __init__(self, *args, **kwargs):
+        # Keep both settings of the no-repeat ablation on the same search.
+        kwargs["use_trad_bs"] = False
         super().__init__(*args, **kwargs)
         if NO_REPEAT_NGRAM <= 0:
             logging.info("NO_REPEAT_NGRAM not set: stock decoding")

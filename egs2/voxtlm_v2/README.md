@@ -23,3 +23,16 @@ huggingface-cli download RuiRuihigh/<repo> --local-dir .
 ```
 
 inside the matching recipe directory, then follow that recipe's `myrun_eval.sh` / the model card's `## Usage` section for the exact decode command.
+
+## TTS decoding
+
+The TTS decode configs enable OPT KV caching and select TRAD-BS when
+`beam_size > 1`. The default TRAD-BS settings use a 50-token window and
+penalties of 15 within each beam and 10 across beams. The generated length
+bounds still come from the selected decode YAML. Length-penalty sweeps apply
+their explicit length bonus when ranking the finished hypotheses.
+
+The evaluation scripts send the top-ranked TRAD-BS output directly to the
+vocoder and VERSA. The random-100 runners write to `text.tts.rand100.trad_bs`,
+including those still named `myrun_tts_fallback.sh` for existing invocations.
+Greedy and top-p configs remain available for standalone experiments.

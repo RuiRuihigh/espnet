@@ -28,7 +28,7 @@ CKPT=${1:-valid.acc.best.pth}
 
 # 由 lm1_k1000_3M/myrun_eval.sh 拷贝而来,口径一致:
 #   1) Stage 8 PPL  2) sLM21 sWUGGY/sBLIMP  3) Stage 9 ASR 全量(8 路并行,普通 gpu 分区)
-# TTS 不在这里跑,统一用 myrun_tts_fallback.sh 的 rand100 三级回退(fb_final)。
+# TTS 不在这里跑,统一用 myrun_tts_fallback.sh 的 rand100 TRAD-BS。
 # 本脚本不会改 cmd.sh,可以和 fallback 同时跑(fallback 的 VERSA 用单独的 A100 命令,也不改 cmd.sh)。
 # sLM21 用本 recipe 自己的 exp/kmeans/wavlm_large_21_1000clusters(WavLM-large 第21层),
 # local/eval_slm21_speech.sh 已经改好;必须用本实验自己的 kmeans,单元编号才和 LM 对得上。
@@ -61,5 +61,5 @@ echo "全部评测跑完。结果位置:"
 echo "  PPL      : exp/lm_train_transformer_opt350_en_bpe10000/perplexity_test_*/"
 echo "  ASR WER  : exp/lm_train_transformer_opt350_en_bpe10000/decode_test_asr/decode_lm_asr/score_wer/result.txt"
 echo "  sLM21    : exp/slm21_eval/submission/ (数字见本日志 eval_slm21_score.sh 输出)"
-echo "  TTS      : 不在本脚本,见 myrun_tts_fallback.sh(decode_test_tts/text.tts.fb_final/)"
+echo "  TTS      : 不在本脚本,见 myrun_tts_fallback.sh (TRAD-BS, decode_test_tts/text.tts.rand100.trad_bs/)"
 echo "======================================================================"

@@ -3,3 +3,4 @@ beam_size: 1
 penalty: 0
 maxlen: 1200
 minlen: 1
+use_kv_cache: true
